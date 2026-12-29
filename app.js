@@ -206,6 +206,29 @@ async function start(v, remember) {
   vault = v; absorb(v.data); if (remember) await Device.set('login', { token: v.token, key: v.key, salt: v.salt }).catch(() => {});
   $('login').hidden = true; ready = true; render(); if (aiKey && unknown().length) run(classify);
 }
+// הקשר עם התוסף שבמחשב. במכשיר בלי תוסף החלק הזה לא מופיע
+let ext = null, extN = 0, extT = 0; const calls = new Map();
+const extAsk = what => new Promise((ok, no) => { const id = ++extN, t = setTimeout(() => { calls.delete(id); no(he('התוסף לא ענה. מרעננים את הדף')); }, 30000); calls.set(id, r => { clearTimeout(t); r.error ? no(he(r.error)) : ok(r.r); }); postMessage({ to: 'expenses-ext', id, do: what }, location.origin); });
+addEventListener('message', e => { const m = e.data; if (e.source !== window || e.origin !== location.origin || !m || m.to !== 'expenses-site') return; if (m.hello) return void pollExt(); const f = calls.get(m.id); if (f) { calls.delete(m.id); f(m); } });
+async function pollExt() {
+  clearTimeout(extT); const was = ext && ext.running;
+  try { ext = await extAsk('state'); } catch { ext = null; }
+  if (was && ext && !ext.running && ready) { try { absorb(await vault.load()); render(); if (unknown().length) run(classify); } catch (e) { console.error(e); } }
+  drawSync(); if (ext) extT = setTimeout(pollExt, ext.running ? 2500 : 60000);
+}
+function drawSync() {
+  $('extset').hidden = !ext; const box = $('sync'); if (!ext) return box.replaceChildren();
+  const on = ['pagi', 'isracard'].filter(i => ext.on[i]), n = ext.pending.length, setup = t => h('button', { onclick: () => run(() => extAsk('setup')) }, t);
+  if (!ext.linked || !on.length) return box.replaceChildren(h('div', { class: 'row' }, setup('חיבור פאגי וישראכרט'), h('span', { class: 'mute small' }, 'פעם אחת, בתוסף שבמחשב הזה')));
+  const bad = on.filter(i => (ext.sites[i] || {}).error), ok = on.map(i => (ext.sites[i] || {}).ok).filter(Boolean).sort()[0];
+  box.replaceChildren(h('div', { class: 'row' }, h('button', { class: n ? '' : 'pri', disabled: !!ext.running, onclick: () => run(async () => { await extAsk('sync'); ext.running = on[0]; drawSync(); clearTimeout(extT); extT = setTimeout(pollExt, 1500); }) }, ext.running ? `קורא עכשיו מ${ext.names[ext.running]}…` : 'עדכון עכשיו'), h('span', { class: 'mute small' }, ok ? `עודכן ${new Date(ok).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' })}` : 'עוד לא עודכן')),
+    ...bad.map(i => h('p', { class: 'red', style: 'margin:10px 0 0' }, `${ext.names[i]}: ${ext.sites[i].error} `, ext.sites[i].code === 'bad' && setup('תיקון הפרטים'))),
+    n && !ext.running ? h('div', { class: 'stores', style: 'margin-top:14px' }, h('b', {}, n === 1 ? 'תנועה חדשה אחת מחכה לאישור' : `${n} תנועות חדשות מחכות לאישור`), ext.pending.slice().sort((a, b) => a.date < b.date ? 1 : -1).slice(0, 12).map(t => h('div', {}, h('bdi', {}, t.desc), h('span', { class: 'mute num' }, day(t.date)), money(t.amount))), n > 12 && h('p', { class: 'small mute' }, `ועוד ${n - 12}`),
+      h('div', { class: 'row', style: 'display:flex;padding-top:10px' }, h('button', { class: 'pri', onclick: e => { e.target.disabled = true; run(async () => { try { const k = await extAsk('approve'); absorb(await vault.load()); render(); toast(k === 1 ? 'נוספה תנועה אחת' : `נוספו ${k} תנועות`); if (unknown().length) await classify(); } finally { pollExt(); } }); } }, 'אישור ושמירה'), h('button', { onclick: () => run(async () => { await extAsk('drop'); pollExt(); }) }, 'לא עכשיו'))) : '');
+}
+$('extset').addEventListener('click', () => run(() => extAsk('setup')));
+postMessage({ to: 'expenses-ext', id: 0, do: 'state' }, location.origin); setTimeout(pollExt, 400);
+
 let creating = false;
 $('loginform').addEventListener('submit', async e => {
   e.preventDefault(); const b = $('loginbtn'), er = $('loginerr'), pass = $('l-pass').value; er.textContent = '';
