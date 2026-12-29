@@ -12,9 +12,9 @@ function toast(t, label, act) { const e = $('toast'); e.replaceChildren(t, label
 const fail = e => { console.error(e); toast(e && e.code === 'quota_exceeded' ? 'המקום לשמירה נגמר' : e && e.he || 'השמירה לא הצליחה. בודקים את החיבור לרשת ומנסים שוב'); };
 const run = f => f().catch(fail), he = t => Object.assign(Error(t), { he: t });
 
-let vault = null, months = {}, shops = {}, goal = null, advice = null, aiKey = '', sync = null, ready = false, busy = false, open = null, imp = null, shown = 100;
+let vault = null, months = {}, shops = {}, goal = null, advice = null, aiKey = '', sync = null, budget = {}, assets = [], ready = false, busy = false, open = null, imp = null, shown = 100;
 const all = () => Object.values(months).flat();
-function absorb(d) { months = d.months || {}; shops = d.shops || {}; goal = d.goal || null; advice = d.advice || null; aiKey = d.aiKey || ''; sync = d.sync || null; }
+function absorb(d) { months = d.months || {}; shops = d.shops || {}; goal = d.goal || null; advice = d.advice || null; aiKey = d.aiKey || ''; sync = d.sync || null; budget = d.budget || {}; assets = d.assets || []; }
 const change = async fn => absorb(await vault.change(fn));
 const eachTx = (d, fn) => { for (const l of Object.values(d.months || {})) for (const t of l) fn(t); };
 const editTx = (id, fn) => change(d => { let hit = false; eachTx(d, t => { if (t.id === id) { fn(t); hit = true; } }); return hit; });
@@ -32,12 +32,12 @@ async function gemini(models, prompt) {
 }
 const FAST = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-flash-latest'], SMART = ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-flash-latest'];
 
-const VIEWS = ['home', 'advice', 'moves', 'files', 'goal'], view = () => { const v = location.hash.slice(1); return VIEWS.includes(v) ? v : 'home'; };
+const VIEWS = ['home', 'plan', 'advice', 'moves', 'files', 'goal'], view = () => { const v = location.hash.slice(1); return VIEWS.includes(v) ? v : 'home'; };
 function render() {
   if (!ready) return; const v = view(); $('wait').hidden = true; $('nav').hidden = false;
   for (const x of VIEWS) $('v-' + x).hidden = x !== v;
   for (const a of $('nav').children) a.hash === '#' + v ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
-  ({ home, advice: tips, moves, files, goal: goalView })[v]();
+  ({ home, plan, advice: tips, moves, files, goal: goalView })[v]();
 }
 
 function home() {
@@ -48,6 +48,8 @@ function home() {
   $('htitle').textContent = part ? 'החודש הוצאת' : isM ? `ב${mname(p)} הוצאת` : `בשנת ${p} הוצאת`; $('hsum').replaceChildren(money(total(cur)));
   const last = all().map(t => t.date).filter(d => d <= now).sort().pop();
   $('hlast').replaceChildren(...(last ? ['התנועה האחרונה שנקלטה: ', h('bdi', {}, day(last))] : ['עוד אין תנועות. ', h('a', { href: '#files' }, 'מייבאים קובץ'), ' או מוסיפים הוצאה כאן למטה.']));
+  const warn = budgets(all(), shops, budget, now).filter(b => b.state !== 'ok');
+  $('alerts').replaceChildren(...(part ? warn : []).map(b => h('p', { class: b.state === 'over' ? 'red' : '', style: 'margin:10px 0 0' }, h('b', {}, b.cat, ': '), b.state === 'over' ? ['עברת את התקציב ב־', money(b.sum - b.limit)] : ['נשארו ', money(b.limit - b.sum), ' מהתקציב'])));
   const w = new Date(now + 'T00:00:00Z'); w.setUTCDate(w.getUTCDate() - w.getUTCDay());
   $('facts').replaceChildren(...[['היום', now], ['השבוע', w.toISOString().slice(0, 10)], ['השנה', now.slice(0, 4) + '-01-01']].map(([t, f]) => h('div', {}, t, h('b', {}, money(total(P.filter(x => x.date >= f)))))));
   const n = all().filter(t => t.category === WAITING).length, names = unknown().length;
@@ -156,6 +158,29 @@ function preview() {
   $('preview').replaceChildren(...out.filter(Boolean));
 }
 
+const twice = (label, act) => { const b = h('button', { onclick: () => { if (b.dataset.sure) run(act); else { b.dataset.sure = 1; b.textContent = 'להסיר?'; } } }, label); return b; };
+const avgOf = c => { const now = today().slice(0, 7), P = parts(all(), shops).filter(p => p.date.slice(0, 7) < now), ms = [...new Set(P.map(p => p.date.slice(0, 7)))].sort().slice(-3); return ms.length ? total(P.filter(p => p.cat === c && ms.includes(p.date.slice(0, 7)))) / ms.length : 0; };
+function plan() {
+  const now = today(), f = forecast(all(), shops, now), n = installments(all(), shops, now), ok = f.months >= 1;
+  $('fsum').replaceChildren(money(ok ? f.endSpend : f.spent));
+  $('fnote').textContent = ok ? `הערכה: מה שכבר הוצאת, החיובים הקבועים שעוד לא ירדו, והקצב הרגיל שלך ב${f.months === 1 ? 'חודש הקודם' : f.months === 2 ? 'חודשיים הקודמים' : 'שלושת החודשים הקודמים'}.` : 'התחזית תופיע אחרי שיהיו נתונים של חודש מלא אחד לפחות. בינתיים מוצג מה שהוצאת עד היום.';
+  const left = f.endIncome - f.endSpend;
+  $('ffacts').replaceChildren(...[['הוצאת עד היום', f.spent], ['קבועים שעוד יירדו', f.due], [left < 0 ? 'חוסר צפוי בסוף החודש' : 'צפוי להישאר בסוף החודש', Math.abs(left)]].map(([t, v], i) => h('div', { class: i === 2 && ok && left < 0 ? 'red' : '' }, t, h('b', {}, i === 2 && !ok ? '—' : money(v)))));
+  const bl = budgets(all(), shops, budget, now);
+  $('budlist').replaceChildren(...(bl.length ? bl.map(b => { const i = h('i'); i.style.width = Math.max(0, Math.min(100, b.part * 100)) + '%'; return h('div', { class: 'bud ' + b.state }, h('span', { class: 'nm' }, b.cat), h('div', { class: 'trk' }, i), h('span', {}, money(b.sum), ' מתוך ', money(b.limit), b.state === 'over' && h('b', { class: 'red' }, ' · חריגה')), h('span', { class: 'act' }, twice('הסרה', async () => { await change(d => { delete d.budget[b.cat]; }); plan(); }))); }) : [h('p', { class: 'mute' }, 'עוד לא הגדרת תקציב. מתחילים מקטגוריה אחת, למשל ממתקים ושטויות.')]));
+  hint();
+  $('fixlist').replaceChildren(...(f.fixed.length ? f.fixed.map(x => h('div', {}, h('span', {}, h('bdi', {}, x.store), h('span', { class: 'mute small' }, ` · סביב ה־${x.day} בחודש · ${x.done ? 'כבר נקלט החודש' : 'עוד לא נקלט החודש'}`)), h('b', { class: x.income ? '' : 'red' }, x.income ? 'הכנסה ' : 'חיוב ', money(x.sum)))) : [h('p', { class: 'mute' }, 'עוד לא זוהו. חיוב נחשב קבוע אחרי שחזר לפחות חודשיים מלאים ברצף, בסכום ובתאריך דומים.')]));
+  $('instlist').replaceChildren(...(n.list.length ? [...n.list.map(x => h('div', {}, h('span', {}, h('bdi', {}, x.store), h('span', { class: 'mute small' }, x.left === 1 ? ' · נשאר תשלום אחד' : ` · נשארו ${x.left} תשלומים של `, x.left === 1 ? '' : money(x.sum))), h('b', {}, money(x.total)))), h('p', { class: 'mute', style: 'padding-top:12px' }, n.months.slice(0, 6).flatMap(([m, s], i) => [i ? ' · ' : '', mname(m) + ': ', money(s)]))] : [h('p', { class: 'mute' }, 'אין תשלומים פתוחים בתנועות שנקלטו.')]));
+  const s = assets.reduce((a, x) => a + (x.sum || 0), 0), c = assets.reduce((a, x) => a + (x.cost || 0), 0);
+  $('assetsum').replaceChildren(assets.length ? h('p', { style: 'font-size:22px' }, 'יתרות: ', h('b', {}, money(s)), ' · עלות חודשית: ', h('b', {}, money(c))) : '');
+  $('assetlist').replaceChildren(...assets.map(x => h('div', {}, h('span', {}, h('bdi', {}, x.name), h('span', { class: 'mute small' }, ` · ${x.type} · עודכן ${day(x.at)}`)), h('span', { class: 'row' }, x.sum ? money(x.sum) : '', x.cost ? h('span', {}, money(x.cost), ' לחודש') : '', h('button', { onclick: () => { $('s-type').value = x.type; $('s-name').value = x.name; $('s-sum').value = x.sum || ''; $('s-cost').value = x.cost || ''; $('assetform').dataset.id = x.id; $('s-sum').focus(); } }, 'עדכון'), twice('הסרה', async () => { await change(d => { d.assets = d.assets.filter(a => a.id !== x.id); }); plan(); })))));
+}
+function hint() { const c = $('b-cat').value, v = Math.round(avgOf(c)); $('b-hint').replaceChildren(...(v > 0 ? ['הממוצע שלך ב', c, ': ', money(v), ' לחודש.'] : [])); }
+$('b-cat').replaceChildren(...SPEND.map(x => opt(x))); $('b-cat').value = SWEETS; $('b-cat').addEventListener('change', () => { if (ready) hint(); });
+$('s-type').replaceChildren(...['חיסכון', 'קרן השתלמות', 'פנסיה', 'ביטוח', 'השקעות', 'גמ"ח', 'אחר'].map(x => opt(x)));
+$('budform').addEventListener('submit', e => { e.preventDefault(); run(async () => { const c = $('b-cat').value, v = round(+$('b-sum').value); if (!(v > 0)) throw he('חסר סכום'); await change(d => { d.budget ||= {}; d.budget[c] = v; }); $('b-sum').value = ''; plan(); toast('התקציב נשמר'); }); });
+$('assetform').addEventListener('submit', e => { e.preventDefault(); const F = e.target; run(async () => { const id = F.dataset.id, x = { type: $('s-type').value, name: clean($('s-name').value), sum: +$('s-sum').value || 0, cost: +$('s-cost').value || 0, at: today() }; if (!x.name || !(x.sum || x.cost)) throw he('צריך שם, ויתרה או עלות חודשית'); await change(d => { d.assets ||= []; const o = id && d.assets.find(a => a.id === id); if (o) Object.assign(o, x); else d.assets.push({ id: crypto.randomUUID(), ...x }); }); F.reset(); delete F.dataset.id; plan(); toast('נשמר'); }); });
+
 let filled = false;
 function goalView() {
   if (!filled) { filled = true; const t = today(), y = +t.slice(0, 4) + (t.slice(5, 7) === '12' ? 1 : 0), g = goal || { target: '', from: y > +t.slice(0, 4) ? `${y}-01` : t.slice(0, 7), to: `${y}-12`, initial: '' }; for (const k of ['target', 'from', 'to', 'initial']) if (!$('g-' + k).value) $('g-' + k).value = g[k] || ''; }
@@ -193,9 +218,9 @@ $('loginform').addEventListener('submit', async e => {
 $('logout').addEventListener('click', async () => { await Device.clear().catch(() => {}); location.reload(); });
 $('aiform').addEventListener('submit', e => { e.preventDefault(); run(async () => { const k = $('a-key').value.trim(); if (!/^[\x21-\x7e]{20,200}$/.test(k)) throw he('המפתח לא נראה תקין'); await change(d => { d.aiKey = k; }); e.target.reset(); goalView(); toast('המפתח נשמר מוצפן'); await classify(); }); });
 $('aidel').addEventListener('click', () => run(async () => { await change(d => { delete d.aiKey; }); goalView(); }));
-$('backup').addEventListener('click', () => { const u = URL.createObjectURL(new Blob([JSON.stringify({ months, shops, goal }, null, 1)])), a = h('a', { href: u, download: `budget-${today()}.json` }); a.click(); setTimeout(() => URL.revokeObjectURL(u), 9000); });
+$('backup').addEventListener('click', () => { const u = URL.createObjectURL(new Blob([JSON.stringify({ months, shops, goal, budget, assets }, null, 1)])), a = h('a', { href: u, download: `budget-${today()}.json` }); a.click(); setTimeout(() => URL.revokeObjectURL(u), 9000); });
 $('restore').addEventListener('click', () => $('restorefile').click());
-$('restorefile').addEventListener('change', () => run(async () => { const f = $('restorefile').files[0]; if (!f) return; let j; try { j = JSON.parse(await f.text()); if (!j.months) throw 0; } catch { throw he('זה לא קובץ גיבוי תקין'); } finally { $('restorefile').value = ''; } let n = 0; await change(d => { n = 0; d.months ||= {}; const ids = new Set(allTx(d).map(t => t.id)); for (const [m, l] of Object.entries(j.months)) for (const t of l) if (!ids.has(t.id)) { (d.months[m] ||= []).push(t); n++; } d.shops = { ...j.shops, ...d.shops }; d.goal ||= j.goal || undefined; }); render(); toast(`שוחזרו ${n} תנועות`); }));
+$('restorefile').addEventListener('change', () => run(async () => { const f = $('restorefile').files[0]; if (!f) return; let j; try { j = JSON.parse(await f.text()); if (!j.months) throw 0; } catch { throw he('זה לא קובץ גיבוי תקין'); } finally { $('restorefile').value = ''; } let n = 0; await change(d => { n = 0; d.months ||= {}; const ids = new Set(allTx(d).map(t => t.id)); for (const [m, l] of Object.entries(j.months)) for (const t of l) if (!ids.has(t.id)) { (d.months[m] ||= []).push(t); n++; } d.shops = { ...j.shops, ...d.shops }; d.goal ||= j.goal || undefined; d.budget = { ...j.budget, ...d.budget }; const has = new Set((d.assets || []).map(a => a.id)); d.assets = [...d.assets || [], ...(j.assets || []).filter(a => !has.has(a.id))]; }); render(); toast(`שוחזרו ${n} תנועות`); }));
 let seen = Date.now();
 document.addEventListener('visibilitychange', () => { if (document.hidden) { seen = Date.now(); return; } if (ready && Date.now() - seen > 60000) vault.line = vault.line.then(() => vault.load()).then(d => { absorb(d); if (!document.activeElement.closest('form,#list,#preview')) render(); }).catch(console.error); });
 (async () => {
