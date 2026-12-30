@@ -202,15 +202,15 @@ $('goalform').addEventListener('submit', e => { e.preventDefault(); run(async ()
 addEventListener('hashchange', () => { render(); scrollTo(0, 0); });
 
 // כניסה וחיבור
-// זוכרים את הכניסה בשני מקומות: באחסון של הדפדפן, ובמנהל הסיסמאות שלו (שגם מסתנכרן בין מכשירים)
+let loginBox = null, setup = false;
 const saver = 'PasswordCredential' in window && navigator.credentials;
-const keepLogin = (token, pass) => { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); if (saver) try { saver.store(new PasswordCredential({ id: 'כמה הוצאתי', name: 'כמה הוצאתי', password: JSON.stringify([token, pass]) })).catch(() => {}); } catch {} };
+const keepLogin = (user, pass) => { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); if (saver) try { saver.store(new PasswordCredential({ id: user, name: 'כמה הוצאתי', password: pass })).catch(() => {}); } catch {} };
 async function savedLogin() {
-  if (!saver) return; let c; try { c = await saver.get({ password: true, mediation: 'optional' }); } catch { return; }
-  if (!c || !c.password || ready) return; let a; try { a = JSON.parse(c.password); } catch { return; } if (!Array.isArray(a) || a.length !== 2) return;
-  $('loginerr').textContent = 'נכנס עם הפרטים השמורים…';
-  try { const v = await Vault.connect(a[0], a[1], false); if (!ready) await start(v, true); } catch (e) { $('loginerr').textContent = e.he || 'החיבור לא הצליח'; }
+  if (!saver || setup) return; let c; try { c = await saver.get({ password: true, mediation: 'optional' }); } catch { return; }
+  if (!c || !c.password || ready) return; $('loginerr').textContent = 'נכנס עם הפרטים השמורים…';
+  try { const v = await Vault.connect(await openLogin(c.id, c.password, loginBox), c.password, false); if (!ready) await start(v, true); } catch (e) { $('loginerr').textContent = e.he || 'החיבור לא הצליח'; }
 }
+function mode(on) { setup = on; $('tokenrow').hidden = !on; $('l-token').required = on; $('setuphelp').hidden = !on; $('tosetup').hidden = on; $('loginbtn').textContent = on ? 'שמירה וכניסה' : 'כניסה'; }
 async function start(v, remember) {
   vault = v; absorb(v.data); if (remember) await Device.set('login', { token: v.token, key: v.key, salt: v.salt }).catch(e => { console.error(e); toast('הדפדפן לא מאפשר לשמור את הכניסה. בודקים שזה לא חלון פרטי'); });
   $('login').hidden = true; ready = true; render(); if (aiKey && unknown().length) await run(classify); pullCloud();
@@ -255,10 +255,15 @@ $('loginform').addEventListener('submit', async e => {
   e.preventDefault(); const b = $('loginbtn'), er = $('loginerr'), pass = $('l-pass').value; er.textContent = '';
   if (creating && pass !== $('l-pass2').value) return void (er.textContent = 'שתי הסיסמאות לא זהות');
   b.disabled = true;
-  try { const token = $('l-token').value.trim(), v = await Vault.connect(token, pass, creating), keep = $('l-keep').checked; e.target.reset(); await start(v, keep); if (keep) keepLogin(token, pass); }
-  catch (x) { if (x.code === 'empty') { creating = true; $('newpass').hidden = false; b.textContent = 'יצירת קובץ הנתונים'; er.textContent = 'המאגר ריק. כותבים שוב את הסיסמה כדי ליצור קובץ נתונים חדש. אם שוכחים אותה, אי אפשר לשחזר את הנתונים.'; $('l-pass2').focus(); } else { console.error(x); er.textContent = x.he || 'החיבור לא הצליח'; } }
+  try {
+    const user = $('l-user').value.trim(), token = setup ? $('l-token').value.trim() : await openLogin(user, pass, loginBox), v = await Vault.connect(token, pass, creating), keep = $('l-keep').checked, fresh = setup;
+    if (fresh) { const box = await sealLogin(user, pass, token), old = await gh(token, '/contents/login.json'), o = old.ok ? await old.json() : null, w = await gh(token, '/contents/login.json', { method: 'PUT', body: JSON.stringify({ message: 'login', content: b64(new TextEncoder().encode(JSON.stringify(box))), ...(o && { sha: o.sha }) }) }); if (!w.ok) throw vErr('שמירת הכניסה לא הצליחה. אפשר לנסות שוב'); }
+    e.target.reset(); await start(v, keep); if (keep) keepLogin(user, pass); if (fresh) toast('הכניסה נשמרה');
+  }
+  catch (x) { if (x.code === 'empty') { creating = true; $('newpass').hidden = false; er.textContent = 'המאגר ריק. כותבים שוב את הסיסמה כדי ליצור קובץ נתונים חדש. אם שוכחים אותה, אי אפשר לשחזר את הנתונים.'; $('l-pass2').focus(); } else { console.error(x); er.textContent = x.he || 'החיבור לא הצליח'; } }
   b.disabled = false;
 });
+$('tosetup').addEventListener('click', () => { mode(true); $('l-token').focus(); });
 $('logout').addEventListener('click', async () => { await Device.clear().catch(() => {}); if (saver) await saver.preventSilentAccess().catch(() => {}); location.reload(); });
 $('aiform').addEventListener('submit', e => { e.preventDefault(); run(async () => { const k = $('a-key').value.trim(); if (!/^[\x21-\x7e]{20,200}$/.test(k)) throw he('המפתח לא נראה תקין'); await change(d => { d.aiKey = k; }); e.target.reset(); goalView(); toast('המפתח נשמר מוצפן'); await classify(); }); });
 $('aidel').addEventListener('click', () => run(async () => { await change(d => { delete d.aiKey; }); goalView(); }));
@@ -270,6 +275,7 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) { see
 (async () => {
   let l = null; try { l = await Device.get('login'); } catch {}
   if (l) { try { const v = new Vault(l.token, l.key, l.salt); await v.load(); return start(v, false); } catch (e) { $('loginerr').textContent = e.he || 'החיבור לא הצליח'; if (e.code === 'net') { $('waitmsg').textContent = $('loginerr').textContent + '. מרעננים את הדף כדי לנסות שוב.'; return; } } }
-  $('wait').hidden = true; $('login').hidden = false; savedLogin();
+  $('wait').hidden = true; try { const x = await fetch('login.json', { cache: 'no-store' }); if (x.ok) loginBox = await x.json(); } catch {}
+  mode(!loginBox); $('login').hidden = false; if (loginBox) savedLogin();
 })();
 }

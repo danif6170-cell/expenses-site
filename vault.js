@@ -52,3 +52,11 @@ class Vault {
     this.line = p.catch(() => {}); return p;
   }
 }
+
+// כניסה בשם משתמש וסיסמה: מפתח הגישה שמור באתר כשהוא מוצפן, ורק השם והסיסמה יחד פותחים אותו
+async function loginKey(user, pass, salt) {
+  const S = crypto.subtle, k = await S.importKey('raw', new TextEncoder().encode(user.trim().toLowerCase().normalize('NFC') + '\u0000' + pass.normalize('NFC')), 'PBKDF2', false, ['deriveKey']);
+  return S.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 2000000 }, k, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+async function sealLogin(user, pass, token) { const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12)); return { v: 1, salt: b64(salt), iv: b64(iv), data: b64(new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await loginKey(user, pass, salt), new TextEncoder().encode(token)))) }; }
+async function openLogin(user, pass, box) { try { return new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(box.iv) }, await loginKey(user, pass, unb64(box.salt)), unb64(box.data))); } catch { throw vErr('שם המשתמש או הסיסמה שגויים', 'pass'); } }
