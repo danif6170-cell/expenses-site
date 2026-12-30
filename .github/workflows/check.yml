@@ -1,0 +1,13 @@
+name: בדיקה
+on:
+  push:
+    paths: ['.github/workflows/check.yml']
+permissions: {}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - run: |
+          echo ok
+          for u in https://online.pagi.co.il/ https://digital.isracard.co.il/personalarea/Login; do curl -s -o /dev/null -m 25 -w "%{http_code}\n" "$u" || echo "no answer"; done
