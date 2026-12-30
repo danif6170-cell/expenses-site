@@ -204,7 +204,7 @@ addEventListener('hashchange', () => { render(); scrollTo(0, 0); });
 // כניסה וחיבור
 let loginBox = null, setup = false;
 const saver = 'PasswordCredential' in window && navigator.credentials;
-const keepLogin = (user, pass) => { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); if (saver) try { saver.store(new PasswordCredential({ id: user, name: 'כמה הוצאתי', password: pass })).catch(() => {}); } catch {} };
+const keepLogin = (user, pass) => { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); if (saver) try { saver.store(new PasswordCredential({ id: user, name: 'ניהול הוצאות חשבון', password: pass })).catch(() => {}); } catch {} };
 async function savedLogin() {
   if (!saver || setup) return; let c; try { c = await saver.get({ password: true, mediation: 'optional' }); } catch { return; }
   if (!c || !c.password || ready) return; $('loginerr').textContent = 'נכנס עם הפרטים השמורים…';
