@@ -185,7 +185,7 @@ let filled = false;
 function goalView() {
   if (!filled) { filled = true; const t = today(), y = +t.slice(0, 4) + (t.slice(5, 7) === '12' ? 1 : 0), g = goal || { target: '', from: y > +t.slice(0, 4) ? `${y}-01` : t.slice(0, 7), to: `${y}-12`, initial: '' }; for (const k of ['target', 'from', 'to', 'initial']) if (!$('g-' + k).value) $('g-' + k).value = g[k] || ''; }
   $('aistate').textContent = aiKey ? 'המפתח שמור.' : 'עוד לא הוזן מפתח.'; $('aidel').hidden = !aiKey;
-  $('syncstate').textContent = sync && sync.at ? `ייבוא אוטומטי אחרון: ${new Date(sync.at).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' })}` : 'הייבוא האוטומטי עוד לא רץ. הוא פועל מהתוסף שמותקן בדפדפן במחשב.';
+  $('syncstate').textContent = sync && sync.at ? `עדכון אוטומטי אחרון: ${new Date(sync.at).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' })}` : 'העדכון האוטומטי עוד לא הביא תנועות.';
   if (!goal) return $('gsum').replaceChildren();
   const s = goalState(all(), goal, today()); $('gsum').replaceChildren(h('p', { style: 'font-size:22px' }, 'נחסכו ', h('b', {}, money(s.saved)), ' מתוך ', money(goal.target), '.', s.left ? [' צריך לחסוך ', h('b', {}, money(s.need)), ' בכל חודש.'] : ' התקופה הסתיימה.'));
 }
@@ -204,30 +204,42 @@ addEventListener('hashchange', () => { render(); scrollTo(0, 0); });
 // כניסה וחיבור
 async function start(v, remember) {
   vault = v; absorb(v.data); if (remember) await Device.set('login', { token: v.token, key: v.key, salt: v.salt }).catch(() => {});
-  $('login').hidden = true; ready = true; render(); if (aiKey && unknown().length) run(classify);
+  $('login').hidden = true; ready = true; render(); if (aiKey && unknown().length) await run(classify); pullCloud();
 }
-// הקשר עם התוסף שבמחשב. במכשיר בלי תוסף החלק הזה לא מופיע
-let ext = null, extN = 0, extT = 0; const calls = new Map();
-const extAsk = what => new Promise((ok, no) => { const id = ++extN, t = setTimeout(() => { calls.delete(id); no(he('התוסף לא ענה. מרעננים את הדף')); }, 30000); calls.set(id, r => { clearTimeout(t); r.error ? no(he(r.error)) : ok(r.r); }); postMessage({ to: 'expenses-ext', id, do: what }, location.origin); });
-addEventListener('message', e => { const m = e.data; if (e.source !== window || e.origin !== location.origin || !m || m.to !== 'expenses-site') return; if (m.hello) return void pollExt(); const f = calls.get(m.id); if (f) { calls.delete(m.id); f(m); } });
-async function pollExt() {
-  clearTimeout(extT); const was = ext && ext.running;
-  try { ext = await extAsk('state'); } catch { ext = null; }
-  if (was && ext && !ext.running && ready) { try { absorb(await vault.load()); render(); if (unknown().length) run(classify); } catch (e) { console.error(e); } }
-  drawSync(); if (ext) extT = setTimeout(pollExt, ext.running ? 2500 : 60000);
+// העדכון בענן משאיר תנועות מוצפנות בתיבה. כאן פותחים אותן, מוסיפים לנתונים ומרוקנים את התיבה
+let cloud = null, cloudT = 0, askedAt = 0, pulling = false;
+const ghFile = async (path, opt) => { const r = await gh(vault.token, '/contents/' + path, opt); if (r.status === 404) return null; if (!r.ok) throw vErr('גיטהאב לא ענה כצפוי. אפשר לנסות שוב', 'net'); return r.json(); };
+const putFile = async (path, text) => { const old = await ghFile(path); await ghFile(path, { method: 'PUT', body: JSON.stringify({ message: 'update', content: b64(new TextEncoder().encode(text)), ...(old && { sha: old.sha }) }) }); };
+const jsonOf = f => JSON.parse(new TextDecoder().decode(unb64(f.content)));
+async function boxKey() {
+  const RSA = { name: 'RSA-OAEP', hash: 'SHA-256' }; let k = vault.data.inboxKey;
+  if (!k) { const p = await crypto.subtle.generateKey({ ...RSA, modulusLength: 3072, publicExponent: new Uint8Array([1, 0, 1]) }, true, ['encrypt', 'decrypt']), priv = await crypto.subtle.exportKey('jwk', p.privateKey); await change(d => { d.inboxKey ||= priv; }); k = vault.data.inboxKey; }
+  const f = await ghFile('key.json'); if (!f || jsonOf(f).n !== k.n) await putFile('key.json', JSON.stringify({ kty: 'RSA', n: k.n, e: k.e, alg: 'RSA-OAEP-256', ext: true, key_ops: ['encrypt'] }));
+  return crypto.subtle.importKey('jwk', k, RSA, false, ['decrypt']);
 }
+async function pullCloud() {
+  if (pulling || !vault) return; pulling = true; clearTimeout(cloudT);
+  try {
+    const key = await boxKey(), st = await ghFile('status.json'); cloud = st ? jsonOf(st) : {};
+    const list = (await ghFile('inbox') || []).filter(f => f.name.endsWith('.json')), batches = [];
+    for (const f of list) { let j = await ghFile('inbox/' + f.name); if (!j.content) j = await (await gh(vault.token, '/git/blobs/' + f.sha)).json(); const x = jsonOf(j), raw = await crypto.subtle.decrypt({ name: 'RSA-OAEP' }, key, unb64(x.k)), a = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt']); batches.push(JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(x.iv) }, a, unb64(x.d))))); }
+    if (batches.length) {
+      let n = 0; await change(d => { n = 0; for (const b of batches) n += addItems(d, b).added; d.sync = { at: cloud.at || new Date().toISOString() }; });
+      for (const f of list) await ghFile('inbox/' + f.name, { method: 'DELETE', body: JSON.stringify({ message: 'read', sha: f.sha }) });
+      if (!document.activeElement.closest('form,#list,#preview')) render(); if (n) toast(n === 1 ? 'נוספה תנועה אחת' : `נוספו ${n} תנועות`); if (unknown().length) await run(classify);
+    }
+    if (askedAt && Date.parse(cloud.at || 0) > askedAt) askedAt = 0; if (askedAt && Date.now() - askedAt > 25 * 60000) { askedAt = 0; toast('העדכון לא הסתיים. בודקים בגיטהאב שהוא מופעל'); }
+  } catch (e) { console.error(e); if (askedAt) toast(e.he || 'קליטת העדכון לא הצליחה'); } finally { pulling = false; }
+  drawSync(); cloudT = setTimeout(pullCloud, askedAt ? 20000 : 30 * 60000);
+}
+const CLOUD = { pagi: 'פאגי', isracard: 'ישראכרט' };
 function drawSync() {
-  $('extset').hidden = !ext; const box = $('sync'); if (!ext) return box.replaceChildren();
-  const on = ['pagi', 'isracard'].filter(i => ext.on[i]), n = ext.pending.length, setup = t => h('button', { onclick: () => run(() => extAsk('setup')) }, t);
-  if (!ext.linked || !on.length) return box.replaceChildren(h('div', { class: 'row' }, setup('חיבור פאגי וישראכרט'), h('span', { class: 'mute small' }, 'פעם אחת, בתוסף שבמחשב הזה')));
-  const bad = on.filter(i => (ext.sites[i] || {}).error), ok = on.map(i => (ext.sites[i] || {}).ok).filter(Boolean).sort()[0];
-  box.replaceChildren(h('div', { class: 'row' }, h('button', { class: n ? '' : 'pri', disabled: !!ext.running, onclick: () => run(async () => { await extAsk('sync'); ext.running = on[0]; drawSync(); clearTimeout(extT); extT = setTimeout(pollExt, 1500); }) }, ext.running ? `קורא עכשיו מ${ext.names[ext.running]}…` : 'עדכון עכשיו'), h('span', { class: 'mute small' }, ok ? `עודכן ${new Date(ok).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' })}` : 'עוד לא עודכן')),
-    ...bad.map(i => h('p', { class: 'red', style: 'margin:10px 0 0' }, `${ext.names[i]}: ${ext.sites[i].error} `, ext.sites[i].code === 'bad' && setup('תיקון הפרטים'))),
-    n && !ext.running ? h('div', { class: 'stores', style: 'margin-top:14px' }, h('b', {}, n === 1 ? 'תנועה חדשה אחת מחכה לאישור' : `${n} תנועות חדשות מחכות לאישור`), ext.pending.slice().sort((a, b) => a.date < b.date ? 1 : -1).slice(0, 12).map(t => h('div', {}, h('bdi', {}, t.desc), h('span', { class: 'mute num' }, day(t.date)), money(t.amount))), n > 12 && h('p', { class: 'small mute' }, `ועוד ${n - 12}`),
-      h('div', { class: 'row', style: 'display:flex;padding-top:10px' }, h('button', { class: 'pri', onclick: e => { e.target.disabled = true; run(async () => { try { const k = await extAsk('approve'); absorb(await vault.load()); render(); toast(k === 1 ? 'נוספה תנועה אחת' : `נוספו ${k} תנועות`); if (unknown().length) await classify(); } finally { pollExt(); } }); } }, 'אישור ושמירה'), h('button', { onclick: () => run(async () => { await extAsk('drop'); pollExt(); }) }, 'לא עכשיו'))) : '');
+  const box = $('sync'); if (!cloud) return box.replaceChildren(); const ids = Object.keys(CLOUD), on = ids.filter(i => cloud[i] && cloud[i].code !== 'none'), oks = on.map(i => cloud[i].ok).filter(Boolean).sort(), stamp = t => new Date(t).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' });
+  if (!on.length && !askedAt) return box.replaceChildren(h('p', { class: 'mute' }, 'העדכון האוטומטי עוד לא הופעל. ', h('a', { href: '#goal' }, 'איך מפעילים')));
+  box.replaceChildren(h('div', { class: 'row' }, h('button', { class: 'pri', disabled: !!askedAt, onclick: startCloud }, askedAt ? 'מעדכן עכשיו…' : 'עדכון עכשיו'), h('span', { class: 'mute small' }, askedAt ? 'לוקח כמה דקות. אפשר לסגור את הדף.' : oks[0] ? `עודכן ${stamp(oks[0])}` : 'עוד לא עודכן')), ...on.filter(i => cloud[i].error).map(i => h('p', { class: 'red', style: 'margin:10px 0 0' }, `${CLOUD[i]}: ${cloud[i].error}${cloud[i].code === 'bad' ? '. לא ננסה שוב לבד. מתקנים את הפרטים ולוחצים עדכון עכשיו' : cloud[i].code === 'login' ? '. לא ננסה שוב לבד' : ''}`)));
 }
-$('extset').addEventListener('click', () => run(() => extAsk('setup')));
-postMessage({ to: 'expenses-ext', id: 0, do: 'state' }, location.origin); setTimeout(pollExt, 400);
+function startCloud() { run(async () => { askedAt = Date.now(); drawSync(); try { await putFile('run.txt', new Date().toISOString()); } catch (e) { askedAt = 0; drawSync(); throw e; } clearTimeout(cloudT); cloudT = setTimeout(pullCloud, 45000); }); }
+$('cloudrun').addEventListener('click', () => { location.hash = 'home'; startCloud(); });
 
 let creating = false;
 $('loginform').addEventListener('submit', async e => {
@@ -245,7 +257,7 @@ $('backup').addEventListener('click', () => { const u = URL.createObjectURL(new 
 $('restore').addEventListener('click', () => $('restorefile').click());
 $('restorefile').addEventListener('change', () => run(async () => { const f = $('restorefile').files[0]; if (!f) return; let j; try { j = JSON.parse(await f.text()); if (!j.months) throw 0; } catch { throw he('זה לא קובץ גיבוי תקין'); } finally { $('restorefile').value = ''; } let n = 0; await change(d => { n = 0; d.months ||= {}; const ids = new Set(allTx(d).map(t => t.id)); for (const [m, l] of Object.entries(j.months)) for (const t of l) if (!ids.has(t.id)) { (d.months[m] ||= []).push(t); n++; } d.shops = { ...j.shops, ...d.shops }; d.goal ||= j.goal || undefined; d.budget = { ...j.budget, ...d.budget }; const has = new Set((d.assets || []).map(a => a.id)); d.assets = [...d.assets || [], ...(j.assets || []).filter(a => !has.has(a.id))]; }); render(); toast(`שוחזרו ${n} תנועות`); }));
 let seen = Date.now();
-document.addEventListener('visibilitychange', () => { if (document.hidden) { seen = Date.now(); return; } if (ready && Date.now() - seen > 60000) vault.line = vault.line.then(() => vault.load()).then(d => { absorb(d); if (!document.activeElement.closest('form,#list,#preview')) render(); }).catch(console.error); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) { seen = Date.now(); return; } if (ready && Date.now() - seen > 60000) vault.line = vault.line.then(() => vault.load()).then(d => { absorb(d); if (!document.activeElement.closest('form,#list,#preview')) render(); setTimeout(pullCloud); }).catch(console.error); });
 (async () => {
   let l = null; try { l = await Device.get('login'); } catch {}
   if (l) { try { const v = new Vault(l.token, l.key, l.salt); await v.load(); return start(v, false); } catch (e) { $('loginerr').textContent = e.he || 'החיבור לא הצליח'; if (e.code === 'net') { $('waitmsg').textContent = $('loginerr').textContent + '. מרעננים את הדף כדי לנסות שוב.'; return; } } }
