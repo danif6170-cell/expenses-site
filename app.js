@@ -243,12 +243,12 @@ async function pullCloud() {
 }
 const CLOUD = { pagi: 'פאגי', isracard: 'ישראכרט' };
 function drawSync() {
+  return $('sync').replaceChildren(h('a', { href: '#files' }, 'ייבוא תנועות מקובץ')); // העדכון מהענן מושבת
   const box = $('sync'); if (!cloud) return box.replaceChildren(); const ids = Object.keys(CLOUD), on = ids.filter(i => cloud[i] && cloud[i].code !== 'none'), oks = on.map(i => cloud[i].ok).filter(Boolean).sort(), stamp = t => new Date(t).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' });
   if (!on.length && !askedAt) return box.replaceChildren(h('p', { class: 'mute' }, 'העדכון האוטומטי עוד לא הופעל. ', h('a', { href: '#goal' }, 'איך מפעילים')));
   box.replaceChildren(h('div', { class: 'row' }, h('button', { class: 'pri', disabled: !!askedAt, onclick: startCloud }, askedAt ? 'מעדכן עכשיו…' : 'עדכון עכשיו'), h('span', { class: 'mute small' }, askedAt ? 'לוקח כמה דקות. אפשר לסגור את הדף.' : oks[0] ? `עודכן ${stamp(oks[0])}` : 'עוד לא עודכן')), ...on.filter(i => cloud[i].error).map(i => h('p', { class: 'red', style: 'margin:10px 0 0' }, `${CLOUD[i]}: ${cloud[i].error}${cloud[i].code === 'bad' ? '. לא ננסה שוב לבד. מתקנים את הפרטים ולוחצים עדכון עכשיו' : cloud[i].code === 'login' ? '. לא ננסה שוב לבד' : ''}`)));
 }
 function startCloud() { run(async () => { askedAt = Date.now(); drawSync(); try { await putFile('run.txt', new Date().toISOString()); } catch (e) { askedAt = 0; drawSync(); throw e; } clearTimeout(cloudT); cloudT = setTimeout(pullCloud, 45000); }); }
-$('cloudrun').addEventListener('click', () => { location.hash = 'home'; startCloud(); });
 
 let creating = false;
 $('loginform').addEventListener('submit', async e => {
